@@ -1,0 +1,75 @@
+---
+- name: Stage the Linux agent package
+  ansible.builtin.copy:
+    src: "{{ lookup('env', 'AGENT_FILES') }}/ezgh-obs-agent-linux_0.3.4_amd64.deb"
+    dest: /var/cache/ezgh-obs-agent-linux_0.3.4_amd64.deb
+    mode: "0644"
+
+- name: Inspect package digest
+  ansible.builtin.stat:
+    path: /var/cache/ezgh-obs-agent-linux_0.3.4_amd64.deb
+    checksum_algorithm: sha256
+  register: host_metrics_package
+
+- name: Check release checksum and host identity
+  ansible.builtin.assert:
+    that:
+      - host_metrics_package.stat.checksum == 'fff0c510c48a522e20ed39bf361146fb925bfba0ab011da97c6a54473d3907d7'
+      - ansible_facts.hostname == inventory_hostname
+      - ansible_facts.architecture == 'x86_64'
+
+- name: Install the agent
+  ansible.builtin.apt:
+    deb: /var/cache/ezgh-obs-agent-linux_0.3.4_amd64.deb
+  notify: Restart metrics agent
+
+- name: Install the per-host metrics ingest key
+  ansible.builtin.copy:
+    src: "{{ lookup('env', 'AGENT_FILES') }}/{{ inventory_hostname }}.key"
+    dest: /etc/ezgh-obs-agent-linux/ingest-key
+    owner: root
+    group: ezgh-obs-agent
+    mode: "0640"
+  no_log: true
+  notify: Restart metrics agent
+
+- name: Label metrics with the hostname
+  ansible.builtin.copy:
+    content: "{{ {'host_name': inventory_hostname} | to_json }}"
+    dest: /etc/ezgh-obs-agent-linux/attributes.json
+    mode: "0644"
+  notify: Restart metrics agent
+
+- name: Enable only host metrics
+  ansible.builtin.copy:
+    dest: /etc/ezgh-obs-agent-linux/config.yaml
+    mode: "0644"
+    content: |
+      version: 1
+      target: production-hosts
+      endpoint: https://obs-ingest.ezghcloud.com
+      environment: production
+      credential_file: /etc/ezgh-obs-agent-linux/ingest-key
+      resource_attributes_file: /etc/ezgh-obs-agent-linux/attributes.json
+      metrics:
+        enabled: true
+        interval: 30s
+        point_attributes: [host_name]
+      logs:
+        journal:
+          enabled: false
+        files: []
+  notify: Restart metrics agent
+
+- name: Validate agent configuration
+  ansible.builtin.command: ezgh-obs-agent-linux validate
+  changed_when: false
+
+- name: Apply pending configuration
+  ansible.builtin.meta: flush_handlers
+
+- name: Keep the metrics agent running across boots
+  ansible.builtin.systemd_service:
+    name: ezgh-obs-agent-linux
+    enabled: true
+    state: started

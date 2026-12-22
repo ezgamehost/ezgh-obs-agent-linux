@@ -1,0 +1,5 @@
+---
+- name: Restart metrics agent
+  ansible.builtin.systemd_service:
+    name: ezgh-obs-agent-linux
+    state: restarted

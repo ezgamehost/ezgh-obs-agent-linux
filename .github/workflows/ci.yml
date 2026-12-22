@@ -54,3 +54,13 @@ jobs:
           name: linux-${{ matrix.arch }}
           path: dist
       - run: sudo scripts/systemd-smoke.sh
+      - uses: actions/setup-python@v5
+        if: matrix.arch == 'amd64'
+        with:
+          python-version: "3.12"
+      - name: Check metrics playbook
+        if: matrix.arch == 'amd64'
+        run: |
+          python -m pip install ansible-lint==26.10.1
+          ansible-lint deploy/ansible/metrics.yml
+          ansible-playbook -i 'metrics_hosts,' --syntax-check deploy/ansible/metrics.yml

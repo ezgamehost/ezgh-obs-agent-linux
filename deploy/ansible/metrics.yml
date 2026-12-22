@@ -1,0 +1,6 @@
+---
+- name: Forward Linux host metrics
+  hosts: metrics_hosts
+  become: true
+  roles:
+    - host_metrics
