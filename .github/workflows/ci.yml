@@ -1,4 +1,9 @@
 name: CI
+# Per architecture, two independent jobs: the race-enabled tests, and the packages (built,
+# vetted, then installed under the runner's systemd). Compilers and headers come from Debian 11
+# (glibc 2.31, the oldest supported) in a container that shares the runner's home
+# (scripts/ci-debian.sh). Each job keeps its own Go cache, saved by every main commit.
+# Releases are cut from the linux-<arch> artifacts, so those exist only once every check passed.
 on:
   push:
     paths-ignore:
@@ -9,7 +14,7 @@ on:
 permissions:
   contents: read
 jobs:
-  linux:
+  test:
     strategy:
       fail-fast: false
       matrix:
@@ -19,27 +24,40 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: arm64
     runs-on: ${{ matrix.runner }}
-    container: debian:bullseye-slim
+    timeout-minutes: 15
     steps:
-      - name: Install build dependencies from the signed Debian 11 archive
-        run: |
-          printf '%s\n' 'deb [check-valid-until=no] http://archive.debian.org/debian bullseye main' 'deb [check-valid-until=no] http://archive.debian.org/debian-security bullseye-security main' > /etc/apt/sources.list
-          apt-get update -qq
-          apt-get install -y git ca-certificates build-essential libsystemd-dev pkg-config python3 rpm
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/cache/restore@v6
         with:
-          go-version-file: go.mod
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - run: scripts/test.sh
-      - run: scripts/build.sh 0.3.4
-      - uses: actions/upload-artifact@v4
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-test-${{ matrix.arch }}-v1-${{ github.sha }}
+          restore-keys: go-test-${{ matrix.arch }}-v1-
+      - run: scripts/ci-debian.sh
+      - uses: actions/setup-python@v5
+        if: matrix.arch == 'amd64'
         with:
-          name: linux-${{ matrix.arch }}
-          path: dist/
-  systemd:
-    needs: linux
+          python-version: "3.12"
+      - parallel:
+          # -count=1: some tests read the host, which Go's test cache can't see.
+          - run: docker exec debian go test -race -count=1 ./...
+          - name: Check metrics playbook
+            if: matrix.arch == 'amd64'
+            run: |
+              python -m pip install ansible-lint==26.10.1
+              ansible-lint deploy/ansible/metrics.yml
+              ansible-playbook -i 'metrics_hosts,' --syntax-check deploy/ansible/metrics.yml
+      - uses: actions/cache/save@v6
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-test-${{ matrix.arch }}-v1-${{ github.sha }}
+  package:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - runner: ubuntu-22.04
@@ -47,20 +65,52 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: arm64
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-package-${{ matrix.arch }}-v1-${{ github.sha }}
+          restore-keys: go-package-${{ matrix.arch }}-v1-
+      - run: scripts/ci-debian.sh git python3 rpm
+      - run: docker exec debian git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: docker exec debian scripts/build.sh 0.3.4
+      - parallel:
+          # -trimpath, as build.sh: vet then reuses what it compiled.
+          - name: gofmt, go vet
+            run: docker exec -e GOFLAGS=-trimpath debian sh -c 'test -z "$(gofmt -l cmd internal)" && go vet ./...'
+          - run: sudo scripts/systemd-smoke.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: untested-linux-${{ matrix.arch }}
+          path: dist/
+          retention-days: 1
+      - uses: actions/cache/save@v6
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-package-${{ matrix.arch }}-v1-${{ github.sha }}
+  artifacts:
+    needs: [test, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
       - uses: actions/download-artifact@v4
         with:
-          name: linux-${{ matrix.arch }}
-          path: dist
-      - run: sudo scripts/systemd-smoke.sh
-      - uses: actions/setup-python@v5
-        if: matrix.arch == 'amd64'
-        with:
-          python-version: "3.12"
-      - name: Check metrics playbook
-        if: matrix.arch == 'amd64'
-        run: |
-          python -m pip install ansible-lint==26.10.1
-          ansible-lint deploy/ansible/metrics.yml
-          ansible-playbook -i 'metrics_hosts,' --syntax-check deploy/ansible/metrics.yml
+          pattern: untested-linux-*
+      - parallel:
+          - uses: actions/upload-artifact@v4
+            with:
+              name: linux-amd64
+              path: untested-linux-amd64/
+              if-no-files-found: error
+          - uses: actions/upload-artifact@v4
+            with:
+              name: linux-arm64
+              path: untested-linux-arm64/
+              if-no-files-found: error

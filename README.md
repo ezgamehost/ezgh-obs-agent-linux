@@ -255,7 +255,8 @@ scripts/build.sh 0.3.4
 
 `dist/` receives tar/deb/rpm artifacts, CycloneDX module inventories and checksums.
 Release CI builds natively for amd64 and arm64 on a Debian 11 userspace (glibc 2.31),
-then runs real-systemd smoke tests on Ubuntu runners. Local builds inherit their
+then runs real-systemd smoke tests on Ubuntu runners. The `linux-<arch>` artifacts, which
+releases are cut from, appear only once every check has passed. Local builds inherit their
 build host's libc requirements; do not relabel a newer-libc binary as portable.
 
 Portable logic tests run on macOS, but native journal/host collection needs Linux.

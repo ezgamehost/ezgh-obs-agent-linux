@@ -47,9 +47,9 @@ logs:
 CONFIG
 systemd-analyze verify packaging/ezgh-obs-agent-linux.service
 systemctl start ezgh-obs-agent-linux.service
-sleep 3
-printf 'ezgh-native-journal-smoke-marker\n' | systemd-cat -t ezgh-agent-smoke
 for attempt in $(seq 1 60); do
+ # Again each time: the journal is read from its end, once the agent is up.
+ printf 'ezgh-native-journal-smoke-marker\n' | systemd-cat -t ezgh-agent-smoke
  if [ -f "$work/received" ] && grep -aq ezgh-native-journal-smoke-marker "$work/received" && grep -aq node_cpu_seconds_total "$work/received"; then break; fi
  sleep 1
 done
