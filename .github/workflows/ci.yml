@@ -3,6 +3,7 @@ name: CI
 # vetted, then installed under the runner's systemd). Compilers and headers come from Debian 11
 # (glibc 2.31, the oldest supported) in a container that shares the runner's home
 # (scripts/ci-debian.sh). Each job keeps its own Go cache, saved by every main commit.
+# Releases are cut from the linux-<arch> artifacts, so those exist only once every check passed.
 on:
   push:
     paths-ignore:
@@ -82,10 +83,11 @@ jobs:
           - name: gofmt, go vet
             run: docker exec -e GOFLAGS=-trimpath debian sh -c 'test -z "$(gofmt -l cmd internal)" && go vet ./...'
           - run: sudo scripts/systemd-smoke.sh
-          - uses: actions/upload-artifact@v4
-            with:
-              name: linux-${{ matrix.arch }}
-              path: dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: untested-linux-${{ matrix.arch }}
+          path: dist/
+          retention-days: 1
       - uses: actions/cache/save@v6
         if: github.ref == 'refs/heads/main'
         with:
@@ -93,3 +95,22 @@ jobs:
             ~/.cache/go-build
             ~/go/pkg/mod
           key: go-package-${{ matrix.arch }}-v1-${{ github.sha }}
+  artifacts:
+    needs: [test, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: untested-linux-*
+      - parallel:
+          - uses: actions/upload-artifact@v4
+            with:
+              name: linux-amd64
+              path: untested-linux-amd64/
+              if-no-files-found: error
+          - uses: actions/upload-artifact@v4
+            with:
+              name: linux-arm64
+              path: untested-linux-arm64/
+              if-no-files-found: error
